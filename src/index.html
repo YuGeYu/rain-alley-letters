@@ -49,7 +49,19 @@
 
         <section class="scene-home-page" id="sceneHomePage" aria-labelledby="sceneHomeTitle">
           <header class="envelope-home-heading"><div><span class="scene-home-eyebrow"><i></i>工具集合 · 常用入口</span><h1 id="sceneHomeTitle">日常工具，<span>一页收好。</span></h1><p>桌面功能、网页和实用工具集中整理。打开信封即可查看功能状态与使用说明。</p></div><button class="scene-home-action" id="openCollectionButton" type="button">查看收藏 <span aria-hidden="true">›</span></button></header>
-          <section class="hero-feature-zone envelope-directory" aria-labelledby="heroFeatureHeading"><div class="hero-feature-heading"><div><span id="heroFeatureHeading">工具总览</span><small>打开查看 · 收藏常用功能</small></div><span class="envelope-count" id="heroFeatureCount"></span></div><div class="scene-feature-rail" id="sceneFeatureRail" aria-label="工具信封目录" aria-busy="false"></div><div class="home-load-status" id="homeLoadStatus" role="status" aria-live="polite"></div><button class="home-load-more" id="homeLoadMore" type="button" hidden>继续显示工具</button></section>
+          <section class="hero-feature-zone envelope-directory" aria-labelledby="heroFeatureHeading">
+            <div class="hero-feature-heading">
+              <div><span id="heroFeatureHeading">工具目录</span><span class="envelope-count" id="heroFeatureCount" aria-hidden="true"></span></div>
+              <div class="home-tool-search" role="search" aria-label="查找内置工具">
+                <label for="homeToolSearch">查找工具</label>
+                <input id="homeToolSearch" type="search" placeholder="例如：CS2、网盘、哔哩哔哩" autocomplete="off" spellcheck="false" aria-controls="sceneFeatureRail" />
+                <button id="clearHomeToolSearch" type="button" aria-label="清空工具搜索" hidden>清空</button>
+              </div>
+            </div>
+            <div class="scene-feature-rail" id="sceneFeatureRail" aria-label="工具目录" aria-busy="false"></div>
+            <div class="home-load-status" id="homeLoadStatus" role="status" aria-live="polite"></div>
+            <button class="home-load-more" id="homeLoadMore" type="button" hidden>显示更多工具</button>
+          </section>
         </section>
 
         <section class="home-layout">

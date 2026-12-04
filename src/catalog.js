@@ -422,24 +422,66 @@ function updateDownloadIndicator(details = null) {
   const count = activeDownloads.size;
   indicator.hidden = count === 0;
   button.classList.toggle('is-downloading', count > 0);
-  button.title = count ? `正在下载 ${count} 个文件；打开下载文件夹` : '打开下载文件夹';
-  button.setAttribute('aria-label', count ? `正在下载 ${count} 个文件；打开下载文件夹` : '打开下载文件夹');
-  label.textContent = count ? `正在下载 ${count} 个文件` : '';
+  button.title = count ? `查看下载（${count} 个未完成）` : '查看下载';
+  button.setAttribute('aria-label', button.title);
+  label.textContent = count ? `${count} 个未完成` : '';
+}
+
+const downloadStatusLabels = {
+  completed: '已完成',
+  failed: '下载失败',
+  cancelled: '已取消',
+  paused: '已暂停',
+  interrupted: '连接中断',
+};
+
+function formatDownloadSize(bytes) {
+  if (bytes >= 2 ** 30) return `${(bytes / 2 ** 30).toFixed(1)} GB`;
+  if (bytes >= 2 ** 20) return `${(bytes / 2 ** 20).toFixed(1)} MB`;
+  if (bytes >= 2 ** 10) return `${(bytes / 2 ** 10).toFixed(1)} KB`;
+  return `${bytes} B`;
 }
 
 function renderDownloads(items) {
   const list = $('#downloadsList');
   if (!list) return;
+  const focusedButton = list.contains(document.activeElement) ? document.activeElement : null;
+  const focusedRowId = focusedButton?.closest('[data-download-row]')?.dataset.downloadRow;
   const merged = new Map(items.map((item) => [item.id, item]));
-  for (const [id, item] of activeDownloads) merged.set(id, item);
+  for (const [id, item] of activeDownloads) {
+    if (!merged.has(id)) merged.set(id, item);
+  }
   const rows = [...merged.values()];
-  if (!rows.length) { list.innerHTML = '<p class="downloads-empty">暂时没有下载记录。</p>'; return; }
-  list.innerHTML = rows.map((item) => {
-    const percent = item.total > 0 ? Math.min(100, Math.floor(item.received / item.total * 100)) : 0;
-    const status = item.status === 'completed' ? '已完成' : item.status === 'failed' ? '下载失败' : item.status === 'cancelled' ? '已取消' : item.status === 'paused' ? '已暂停' : item.status === 'interrupted' ? '已中断' : `正在下载${item.total > 0 ? ` · ${percent}%` : ''}`;
-    const controls = ['started', 'progress'].includes(item.status) ? `<button data-download-action="pause" data-download-id="${escapeHtml(item.id)}">暂停</button><button data-download-action="cancel" data-download-id="${escapeHtml(item.id)}">取消</button>` : item.status === 'paused' || item.status === 'interrupted' ? `<button data-download-action="resume" data-download-id="${escapeHtml(item.id)}">继续</button><button data-download-action="cancel" data-download-id="${escapeHtml(item.id)}">取消</button>` : item.status === 'completed' ? `<button data-download-open="${escapeHtml(item.id)}">打开文件</button>` : '';
-    return `<article class="download-row"><div class="download-row-copy"><strong title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</strong><span>${status}</span></div>${['started', 'progress', 'paused', 'interrupted'].includes(item.status) ? `<progress max="100" value="${percent}" aria-label="${status}"></progress>` : ''}<div class="download-row-actions">${controls}</div></article>`;
-  }).join('');
+  list.innerHTML = rows.length ? rows.map((item) => {
+    const id = escapeHtml(item.id);
+    const name = escapeHtml(item.name);
+    const downloading = ['started', 'progress'].includes(item.status);
+    const unfinished = downloading || ['paused', 'interrupted'].includes(item.status);
+    const totalKnown = item.total > 0;
+    const percent = totalKnown ? Math.max(0, Math.min(100, Math.floor(item.received / item.total * 100))) : 0;
+    const status = downloadStatusLabels[item.status] || '正在下载';
+    const size = formatDownloadSize(item.received);
+    const progressText = unfinished && totalKnown ? ` · ${size} / ${formatDownloadSize(item.total)}（${percent}%）` : ` · ${size}`;
+    const control = (action, label) => `<button type="button" data-download-action="${action}" data-download-id="${id}" aria-label="${label}：${name}">${label}</button>`;
+    let controls = '';
+    if (unfinished) {
+      if (downloading) controls = control('pause', '暂停');
+      else if (item.status === 'paused' || item.canResume !== false) controls = control('resume', '继续下载');
+      controls += control('cancel', '取消下载');
+    } else if (item.status === 'completed') {
+      controls = `<button type="button" data-download-open="${id}" aria-label="打开文件：${name}">打开文件</button>`;
+    }
+    const progress = unfinished && (totalKnown || downloading)
+      ? `<progress max="100"${totalKnown ? ` value="${percent}"` : ''} aria-label="${name}的下载进度"></progress>`
+      : '';
+    return `<article class="download-row" data-download-row="${id}"><div class="download-row-copy"><strong title="${name}">${name}</strong><span>${status}${progressText}${item.status === 'interrupted' && item.canResume === false ? ' · 请从原网页重新下载' : ''}</span></div>${progress}<div class="download-row-actions">${controls}</div></article>`;
+  }).join('') : '<p class="downloads-empty">暂时没有下载记录。网页开始下载文件后，进度会显示在这里。</p>';
+  if (focusedRowId) {
+    const row = list.querySelector(`[data-download-row="${CSS.escape(focusedRowId)}"]`);
+    const actions = [...(row?.querySelectorAll('button') || [])];
+    const previousAction = actions.find(button => button.dataset.downloadAction === focusedButton.dataset.downloadAction);
+    (previousAction || actions[0] || $('#downloadsClose'))?.focus({ preventScroll: true });
+  }
 }
 
 let downloadsOpening = false;
@@ -473,7 +515,12 @@ async function showDownloads() {
   }
   $('#downloadsOverlay').hidden = false;
   $('#downloadsClose').focus({ preventScroll: true });
-  renderDownloads(await desktop.listDownloads().catch(() => []));
+  $('#downloadsList').innerHTML = '<p class="downloads-empty" role="status">正在读取下载记录…</p>';
+  try {
+    renderDownloads(await desktop.listDownloads());
+  } catch {
+    $('#downloadsList').innerHTML = '<p class="downloads-empty" role="status">暂时无法读取下载记录，请关闭后重试。</p>';
+  }
   } finally { downloadsOpening = false; }
 }
 
@@ -560,14 +607,24 @@ function setFilter(next) {
   if (document.body.dataset.page === 'collection') updateAddress(collectionAddress(), !replayingRoute);
 }
 
+function featureStatusLabel(feature) {
+  if (feature.availability !== 'ready') return '尚未上架';
+  if (feature.kind === 'website') return '应用内打开';
+  if (feature.kind === 'desktop-app' || feature.kind === 'desktop-plugin') {
+    return state.installed.has(feature.id) ? '已安装' : '可安装';
+  }
+  return '直接使用';
+}
+
 function featureCard(feature) {
-  const installed = state.installed.has(feature.id);
+  const stateText = featureStatusLabel(feature);
+  const installed = stateText === '已安装';
   const available = feature.availability === 'ready';
-  const stateText = installed ? '已安装' : available ? (feature.kind === 'website' ? '站点可用' : '可以使用') : '尚未上架';
   const categoryClass = installed ? 'is-installed' : available ? 'is-available' : 'is-coming';
-  return `<article class="feature-card${installed ? ' is-installed' : ''}${state.selected === feature.id ? ' is-selected' : ''}" data-category="${escapeHtml(featureCategory(feature))}" data-envelope-id="${escapeHtml(feature.id)}" data-feature-card="${escapeHtml(feature.id)}" tabindex="0" aria-label="${escapeHtml(feature.name)}，${escapeHtml(stateText)}，打开功能详情">
+  const action = !available ? '查看详情' : feature.kind === 'website' ? '打开网站' : '打开工具';
+  return `<article class="feature-card${installed ? ' is-installed' : ''}${state.selected === feature.id ? ' is-selected' : ''}" data-category="${escapeHtml(featureCategory(feature))}" data-envelope-id="${escapeHtml(feature.id)}" data-feature-card="${escapeHtml(feature.id)}" tabindex="0" aria-label="${action}：${escapeHtml(feature.name)}，${stateText}">
     <span class="envelope-paper" aria-hidden="true"><i class="envelope-flap"></i><i class="envelope-fold envelope-fold-left"></i><i class="envelope-fold envelope-fold-right"></i><i class="envelope-seal">${isFavorite(feature.id) ? '★' : '·'}</i></span>
-    <button class="feature-open" type="button" data-feature-id="${escapeHtml(feature.id)}" aria-label="${escapeHtml(feature.name)}，${escapeHtml(stateText)}，打开详情"><span class="feature-icon icon-${escapeHtml(featureCategory(feature))}">${iconSvg(feature)}</span><span class="feature-copy"><strong title="${escapeHtml(feature.name)}">${escapeHtml(feature.name)}</strong><small title="${escapeHtml(feature.summary)}">${escapeHtml(feature.summary)}</small></span><svg class="feature-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg><span class="feature-state ${categoryClass}"><i></i>${escapeHtml(stateText)}<small>${escapeHtml(typeLabel(feature))}</small></span></button>
+    <button class="feature-open" type="button" data-feature-id="${escapeHtml(feature.id)}" aria-label="${action}：${escapeHtml(feature.name)}，${stateText}"><span class="feature-icon icon-${escapeHtml(featureCategory(feature))}">${iconSvg(feature)}</span><span class="feature-copy"><strong title="${escapeHtml(feature.name)}">${escapeHtml(feature.name)}</strong><small title="${escapeHtml(feature.summary)}">${escapeHtml(feature.summary)}</small></span><svg class="feature-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg><span class="feature-state ${categoryClass}"><i></i>${stateText}<small>${escapeHtml(typeLabel(feature))}</small></span></button>
     <button class="favorite-toggle${isFavorite(feature.id) ? ' is-favorite' : ''}" type="button" data-favorite-id="${escapeHtml(feature.id)}" aria-label="${isFavorite(feature.id) ? '取消收藏' : '收藏'} ${escapeHtml(feature.name)}" title="${isFavorite(feature.id) ? '取消收藏' : '收藏'}">${isFavorite(feature.id) ? '★' : '☆'}</button>
   </article>`;
 }
@@ -683,29 +740,43 @@ function updateFeatureCounts() {
 function renderHeroHighlights() {
   const rail = $('#sceneFeatureRail');
   if (!rail) return;
-  const visible = features.slice(0, homeVisibleCount);
-  $('#heroFeatureCount')?.replaceChildren(document.createTextNode(`${String(visible.length).padStart(2, '0')} / ${String(features.length).padStart(2, '0')}`));
-  rail.innerHTML = visible.map((feature, index) => `<article class="home-envelope${state.selected === feature.id ? ' is-selected' : ''}" data-category="${escapeHtml(featureCategory(feature))}" data-envelope-id="${escapeHtml(feature.id)}">
-    <button class="home-envelope-open" type="button" data-feature-id="${escapeHtml(feature.id)}" aria-label="打开工具：${escapeHtml(feature.name)}">
+  const search = $('#homeToolSearch');
+  const query = search.value.normalize('NFKC').toLowerCase().trim();
+  const terms = query.split(/\s+/);
+  const visible = query ? features.filter((feature) => {
+    const text = `${feature.name} ${feature.summary} ${typeLabel(feature)}`.normalize('NFKC').toLowerCase();
+    return terms.every((term) => text.includes(term));
+  }) : features.slice(0, homeVisibleCount);
+  $('#clearHomeToolSearch').hidden = !search.value;
+  $('#heroFeatureCount').textContent = `${visible.length} / ${features.length}`;
+  rail.innerHTML = visible.map((feature, index) => {
+    const ready = feature.availability === 'ready';
+    const status = featureStatusLabel(feature);
+    const action = !ready ? '查看详情' : feature.kind === 'website' ? '打开网站' : '打开工具';
+    return `<article class="home-envelope${state.selected === feature.id ? ' is-selected' : ''}" data-category="${escapeHtml(featureCategory(feature))}" data-envelope-id="${escapeHtml(feature.id)}">
+    <button class="home-envelope-open" type="button" data-feature-id="${escapeHtml(feature.id)}" aria-label="${action}：${escapeHtml(feature.name)}，${status}">
       <span class="home-envelope-index">${String(index + 1).padStart(2, '0')}</span>
-    <span class="home-envelope-art" aria-hidden="true"><i class="envelope-back"></i><i class="envelope-letter"><b></b><b></b><b></b></i><i class="envelope-fold envelope-fold-left"></i><i class="envelope-fold envelope-fold-right"></i><i class="envelope-pocket"></i><i class="envelope-flap"></i><i class="envelope-seal">${isFavorite(feature.id) ? '★' : '·'}</i></span>
+      <span class="home-envelope-art" aria-hidden="true"><i class="envelope-back"></i><i class="envelope-letter"><b></b><b></b><b></b></i><i class="envelope-fold envelope-fold-left"></i><i class="envelope-fold envelope-fold-right"></i><i class="envelope-pocket"></i><i class="envelope-flap"></i><i class="envelope-seal">${isFavorite(feature.id) ? '★' : '·'}</i></span>
       <span class="home-envelope-copy"><strong title="${escapeHtml(feature.name)}">${escapeHtml(feature.name)}</strong><small title="${escapeHtml(feature.summary)}">${escapeHtml(feature.summary)}</small></span>
-      <span class="hero-feature-status"><i></i>${feature.availability === 'ready' ? '可用' : '待上架'}</span>
-      <span class="home-envelope-read">打开工具 <span aria-hidden="true">›</span></span>
+      <span class="hero-feature-status ${ready ? 'is-available' : 'is-coming'}"><i aria-hidden="true"></i>${status}</span>
+      <span class="home-envelope-read">${action} <span aria-hidden="true">›</span></span>
     </button>
     <button class="home-envelope-favorite${isFavorite(feature.id) ? ' is-favorite' : ''}" type="button" data-favorite-id="${escapeHtml(feature.id)}" aria-pressed="${isFavorite(feature.id)}" aria-label="${isFavorite(feature.id) ? '取消收藏' : '收藏'} ${escapeHtml(feature.name)}" title="${isFavorite(feature.id) ? '取消收藏' : '收藏'}">${isFavorite(feature.id) ? '★' : '☆'}</button>
-  </article>`).join('');
-  const hasMore = visible.length < features.length;
+  </article>`;
+  }).join('');
+  const hasMore = !query && visible.length < features.length;
   const loadButton = $('#homeLoadMore');
   if (loadButton) {
     loadButton.hidden = !hasMore;
-    loadButton.textContent = hasMore ? '继续显示工具' : '已显示全部工具';
+    loadButton.textContent = `显示更多工具（剩余 ${features.length - visible.length} 个）`;
   }
-  $('#homeLoadStatus').textContent = hasMore ? `已显示 ${visible.length} 个工具，还有 ${features.length - visible.length} 个。` : `已显示全部 ${features.length} 个工具。`;
+  const loadStatus = $('#homeLoadStatus');
+  if (query) loadStatus.textContent = visible.length ? `找到 ${visible.length} 个工具。` : '没找到相关工具，试试换个关键词。';
+  else loadStatus.textContent = hasMore ? `已显示 ${visible.length} 个工具。` : `已显示全部 ${features.length} 个工具。`;
 }
 
 function loadMoreHomeFeatures() {
-  if (homeVisibleCount >= features.length) return;
+  if ($('#homeToolSearch').value.trim() || homeVisibleCount >= features.length) return;
   homeVisibleCount = Math.min(features.length, homeVisibleCount + homePageSize);
   renderHeroHighlights();
 }
@@ -1128,11 +1199,11 @@ function renderDetail(feature) {
   $('#detailTitle').textContent = feature.name;
   $('#detailSummary').textContent = feature.summary;
   $('#detailType').textContent = typeLabel(feature);
-  $('#detailState').textContent = installed ? '已安装' : feature.availability === 'ready' ? '可以使用' : '尚未上架';
+  $('#detailState').textContent = featureStatusLabel(feature);
   $('#detailDelivery').textContent = deliveryLabel(feature);
   $('#detailExplainer').textContent = feature.detail;
   const status = $('#detailStatus');
-  status.textContent = installed ? '已安装' : feature.availability === 'ready' ? '可以使用' : '尚未上架';
+  status.textContent = $('#detailState').textContent;
   status.classList.toggle('is-installed', installed);
   status.classList.toggle('is-coming', !installed && feature.availability !== 'ready');
   status.classList.toggle('is-installing', false);
@@ -1167,7 +1238,7 @@ function renderDetail(feature) {
     actions.innerHTML = demoMarkup();
     bindDemoControls(actions, { desktop, choose: cs2InstallChoice, toast, onStatus: async result => {
       for (const [id, present] of [['cs2-demo', result.demo], ['cs2-bots', result.bots], ['cs2-inventory', result.inventory]]) present ? state.installed.add(id) : state.installed.delete(id);
-      status.textContent = result.demo ? '已安装' : '可以使用'; status.classList.toggle('is-installed', Boolean(result.demo));
+      status.textContent = result.demo ? '已安装' : '可安装'; status.classList.toggle('is-installed', Boolean(result.demo));
       $('#detailState').textContent = status.textContent; updateInstallationSummary(); await desktop.saveState({ installedFeatures: [...state.installed] });
     } });
   } else if (feature.id === 'netdisk-links') {
@@ -1205,9 +1276,9 @@ function renderDetail(feature) {
     const current = await desktop.getCs2Status(value);
     if (!$('#cs2Directory')) return;
     for (const [id, present] of [['cs2-demo', current.demo], ['cs2-bots', current.bots], ['cs2-inventory', current.inventory]]) present ? state.installed.add(id) : state.installed.delete(id);
-    $('#detailStatus').textContent = current.bots ? '已安装' : '可以使用';
+    $('#detailStatus').textContent = current.bots ? '已安装' : '可安装';
     $('#detailStatus').classList.toggle('is-installed', Boolean(current.bots));
-    $('#detailState').textContent = current.bots ? '已安装' : '可以使用';
+    $('#detailState').textContent = current.bots ? '已安装' : '可安装';
     updateInstallationSummary();
     await desktop.saveState({ installedFeatures: [...state.installed] });
   }).catch(() => {});
@@ -1981,6 +2052,13 @@ async function boot() {
   };
   $('#sceneFeatureRail')?.addEventListener('click', handleEnvelopeAction);
   $('#homeLoadMore')?.addEventListener('click', loadMoreHomeFeatures);
+  $('#homeToolSearch').addEventListener('input', renderHeroHighlights);
+  $('#clearHomeToolSearch').addEventListener('click', () => {
+    const search = $('#homeToolSearch');
+    search.value = '';
+    search.focus({ preventScroll: true });
+    renderHeroHighlights();
+  });
   sceneHomePage?.addEventListener('scroll', () => {
     if (sceneHomePage.scrollTop > 24) homeHasScrolled = true;
     if (homeHasScrolled && sceneHomePage.scrollTop + sceneHomePage.clientHeight >= sceneHomePage.scrollHeight - 220) loadMoreHomeFeatures();
@@ -2193,10 +2271,13 @@ async function boot() {
   $('#downloadsList')?.addEventListener('click', async (event) => {
     const action = event.target.closest('[data-download-action]');
     const open = event.target.closest('[data-download-open]');
+    if (!action && !open) return;
     try {
-      if (action) await desktop.controlDownload(action.dataset.downloadId, action.dataset.downloadAction);
+      if (action && !await desktop.controlDownload(action.dataset.downloadId, action.dataset.downloadAction)) {
+        toast('下载状态已变化，请查看最新进度。', 'warning');
+      }
       if (open) await desktop.openDownloadedFile(open.dataset.downloadOpen);
-      renderDownloads(await desktop.listDownloads().catch(() => []));
+      renderDownloads(await desktop.listDownloads());
     } catch (cause) { toast(cause?.message || '下载操作未完成。', 'error'); }
   });
   $('#clearBrowserDataButton')?.addEventListener('click', () => showDataClearConfirmation('clear-browser-data'));
@@ -2457,9 +2538,9 @@ function bindInventoryControls(surface) {
     status().textContent = '饰品工坊：' + (result.inventory ? '已安装 ' + (result.inventoryVersion || '（版本未知，可重新安装）') + (result.inventoryVersion && result.inventoryVersion !== '3.8.2' ? '（可更新）' : '') : '未安装') + ' · 人机增强：' + (result.bots ? '已安装' : '未安装') + ' · Demo 重玩：' + (result.demo ? '已安装' : '未安装');
     if ($('#inventoryLaunch')) $('#inventoryLaunch').disabled = installing || !result.inventory;
     for (const [key, present] of [['cs2-demo', result.demo], ['cs2-inventory', result.inventory], ['cs2-bots', result.bots]]) present ? state.installed.add(key) : state.installed.delete(key);
-    $('#detailStatus').textContent = result.inventory ? '已安装' : '可以使用';
+    $('#detailStatus').textContent = result.inventory ? '已安装' : '可安装';
     $('#detailStatus').classList.toggle('is-installed', Boolean(result.inventory));
-    $('#detailState').textContent = result.inventory ? '已安装' : '可以使用';
+    $('#detailState').textContent = result.inventory ? '已安装' : '可安装';
     updateInstallationSummary();
     await desktop.saveState({ installedFeatures: [...state.installed] });
   };
